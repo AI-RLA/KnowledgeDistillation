@@ -11,7 +11,7 @@ class TeacherModel:
         # self.interpreter.resize_tensor_input(0, [config.batch_size, 144000]) # reshape to batch size
         # self.interpreter.allocate_tensors()
 
-        self.model = birdnet.load("acoustic", "2.4", "tf")
+        self.model = birdnet.load("acoustic", "3.0", "onnx")
 
     def forward(self, audio_batch):
         logging.info("Running Teacher Forward Function")
@@ -23,9 +23,8 @@ class TeacherModel:
         logging.info("Calling Birdnet Predict")
         predictions = self.model.predict_arrays(
             audio_batch,
-            apply_sigmoid=False
+            apply_sigmoid=False,
             # , custom_species_list=config.mapping.values()
-            ,
             top_k=None,
             default_confidence_threshold=None,
         )
@@ -39,6 +38,8 @@ class TeacherModel:
         pivoted = logits_df.pivot_table(index="input", columns="species_name", values="confidence")
         pivoted = pivoted.reindex(index=range(len(audio_batch)), columns=species_order)
         logits = pivoted.values
+        # need to make a copy to avoid an error of negative strides
+        logits = logits.copy()
 
         # logging.info("Calling Birdnet Encode")
         # embeddings = self.model.encode_arrays(audio_batch)
