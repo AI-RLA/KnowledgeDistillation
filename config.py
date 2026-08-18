@@ -1,15 +1,17 @@
 # bird species relevant to us
 mapping = {
-    # "Kiebitz" : "Vanellus vanellus_Northern Lapwing", # 6365
-    # "Uferschnepfe" : "Limosa limosa_Black-tailed Godwit", # 3236
-    # "Bekassine" : "Gallinago gallinago_Common Snipe", # 2410
-    # "Grosser_Brachvogel" : "Numenius arquata_Eurasian Curlew", # 3956
-    # "Rotschenkel" : "Tringa totanus_Common Redshank", # 6163
-    # "Feldlerche" : "Alauda arvensis_Eurasian Skylark", # 145
-    # "Ortolan" : "Emberiza hortulana_Ortolan Bunting", # 2104
+    "Kiebitz" : "Vanellus vanellus_Northern Lapwing", # 6365
+    "Uferschnepfe" : "Limosa limosa_Black-tailed Godwit", # 3236
+    "Bekassine" : "Gallinago gallinago_Common Snipe", # 2410
+    "Grosser_Brachvogel" : "Numenius arquata_Eurasian Curlew", # 3956
+    "Rotschenkel" : "Tringa totanus_Common Redshank", # 6163
+    "Feldlerche" : "Alauda arvensis_Eurasian Skylark", # 145
+    "Ortolan" : "Emberiza hortulana_Ortolan Bunting", # 2104
     "Rotmilan": "Milvus milvus_Red Kite",  # 3586
     "Wiesenweihe": "Circus pygargus_Montagu's Harrier",  # 1375
 }
+
+n_classes = len(mapping)
 
 spectrogram_parent_dir = "/home/huhameed/datasets/birddata/spectrograms/"
 audio_parent_dir = "/home/huhameed/datasets/birddata/"
@@ -27,8 +29,10 @@ logit_indices = [
     1374,
 ]
 
+embedding_dim = 1280
+
 # birdnet weights path
 birdnet_weights = "/home/huhameed/birdnet/BirdNet_v2.4/audio-model.tflite"
 
-batch_size = 2
-n_epochs = 10
+batch_size = 32
+n_epochs = 1
