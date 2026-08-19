@@ -2,7 +2,7 @@
 #### Knowledge Distillation of BirdNet
 
 from dataloader import BirdCallDataset
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, random_split
 import torch.nn as nn
 import logging
 import config
@@ -31,13 +31,14 @@ if __name__ == "__main__":
 
     logging.info("Creating Dataset Instance")
     dataset = BirdCallDataset()
-    loader = DataLoader(
-        dataset,
-        batch_size=config.batch_size,
-        shuffle=True,
-        num_workers=1,
-        collate_fn=BirdCallDataset.collate_fn,
-    )
+    dataset_len = len(dataset)
+
+    dataset_generator = torch.Generator().manual_seed(config.random_seed)
+    train, test, val = random_split(dataset, [config.train, config.test, config.val], generator=dataset_generator)
+
+    train_loader = DataLoader(train, batch_size=config.batch_size, shuffle=True, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
+    test_loader = DataLoader(test, batch_size=config.batch_size, shuffle=False, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
+    val_loader = DataLoader(val, batch_size=config.batch_size, shuffle=False, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
 
     logging.info("Creating Loss Function")
     # instantiate ce loss
