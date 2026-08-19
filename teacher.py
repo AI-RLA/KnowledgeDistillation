@@ -24,9 +24,11 @@ class TeacherModel:
         predictions = self.model.predict_arrays(
             audio_batch,
             apply_sigmoid=False,
-            # , custom_species_list=config.mapping.values()
+            custom_species_list=config.mapping.values(),
             top_k=None,
             default_confidence_threshold=None,
+            batch_size=config.batch_size,
+            n_workers=config.n_workers,
         )
 
         logits_df = predictions.to_dataframe()
@@ -41,8 +43,62 @@ class TeacherModel:
         # need to make a copy to avoid an error of negative strides
         logits = logits.copy()
 
-        # logging.info("Calling Birdnet Encode")
-        # embeddings = self.model.encode_arrays(audio_batch)
-        embeddings = None
+        logging.info("Calling Birdnet Encode")
+        embeddings = self.model.encode_arrays(audio_batch, batch_size=config.batch_size, n_workers=config.n_workers)
+        # extract numpy array
+        embeddings = embeddings.embeddings
 
         return logits, embeddings
+
+if __name__ == "__main__":
+    from dataloader import BirdCallDataset
+    from torch.utils.data import DataLoader
+    import numpy as np
+    
+    # set up logging
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    logging.info("Start | Compute Logits and Embeddings of BirdNet")
+
+    # intantiate teacher net
+    logging.info("Creating Teacher Model Instance")
+    teachernet = TeacherModel()
+
+    logging.info("Creating Dataset Instance")
+    dataset = BirdCallDataset()
+    loader = DataLoader(
+        dataset,
+        batch_size=config.batch_size,
+        shuffle=False,
+        num_workers=config.n_workers,
+        collate_fn=BirdCallDataset.collate_fn,
+    )
+    dataset_len = len(dataset)
+    logging.info(f"Size of Dataset {dataset_len}")
+
+    # create holder numpy array
+    logits_holder = np.zeros((dataset_len, config.n_classes), dtype=np.float32)
+    embeddings_holder = np.zeros((dataset_len, 1, config.embedding_dim), dtype=np.float32)
+
+    for idx, batch in enumerate(loader):
+        audio_batch = batch["audio"]
+
+        logging.info("Forward Pass to Teacher Net")
+        logits, embeddings = teachernet.forward(audio_batch)
+
+        start_index = idx * config.batch_size
+        end_index = start_index + config.batch_size
+
+        logits_holder[ start_index : end_index ] = logits
+        embeddings_holder[ start_index : end_index ] = embeddings
+
+    logging.info("Saving Logits to Disk")
+    np.save("teacher_logits", logits_holder)
+
+    logging.info("Saving Embeddings to Disk")
+    np.save("teacher_embeddings", embeddings_holder)
+
+    logging.info("Finished")

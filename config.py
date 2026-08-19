@@ -34,5 +34,14 @@ embedding_dim = 1280
 # birdnet weights path
 birdnet_weights = "/home/huhameed/birdnet/BirdNet_v2.4/audio-model.tflite"
 
+learning_rate = 1e-5
 batch_size = 32
-n_epochs = 1
+n_epochs = 10
+
+# path to numpy matrices with logits
+teacher_logits_path = "/home/huhameed/datasets/birddata/teacher_logits.npy"
+teacher_embeddings_path = "/home/huhameed/datasets/birddata/teacher_embeddings.npy"
+
+# determine number of workers from the slurm arg
+import os
+n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
