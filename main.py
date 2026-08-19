@@ -7,9 +7,7 @@ import torch.nn as nn
 import logging
 import config
 from student import StudentModel
-from teacher import TeacherModel
 import torch
-import multiprocessing as mp
 
 # set up logging
 logging.basicConfig(
@@ -28,12 +26,8 @@ if __name__ == "__main__":
         input_dim=24064,
         hidden_dim=256,
         embedding_dim=1024,
-        n_classes=len(config.mapping.keys()),
+        n_classes=config.n_classes,
     )
-
-    # intantiate teacher net
-    logging.info("Creating Teacher Model Instance")
-    teachernet = TeacherModel()
 
     logging.info("Creating Dataset Instance")
     dataset = BirdCallDataset()
@@ -47,39 +41,63 @@ if __name__ == "__main__":
 
     logging.info("Creating Loss Function")
     # instantiate ce loss
-    loss = nn.CrossEntropyLoss()
+    loss = nn.KLDivLoss(reduction="none")
+
+    # log softmax function for soft labels for teacher
+    log_softmax = nn.LogSoftmax(dim=-1)
 
     logging.info("Creating Optimizer Object")
-    optimizer = torch.optim.Adam(studentnet.parameters(), lr=1e-3)
+    optimizer = torch.optim.Adam(studentnet.parameters(), lr=config.learning_rate)
 
     logging.info("Starting Training")
     for epoch in range(config.n_epochs):
         logging.info(f"Epoch Number {epoch}")
 
-        for batch in loader:
-            logging.info("Setting Gradients to Zero")
+        for train_batch in train_loader:
+            logging.info("Train | Setting Gradients to Zero")
             optimizer.zero_grad()
 
-            logging.info("Extracting Audio, Spectrogram and Label")
-            audio_batch = batch["audio"]
-            spec_batch = batch["spectrogram"]
-            label = batch["label"]
+            logging.info("Train | Extracting Audio, Spectrogram, Label and Teacher Logits")
+            spec_batch = train_batch["spectrogram"]
+            teacher_logits = train_batch["logits"]
 
-            logging.info("Forward Pass to Student Net")
+            logging.info("Train | Forward Pass to Student Net")
             student_logits, _ = studentnet.forward(spec_batch)
+            student_softlabels = log_softmax(student_logits)
 
-            logging.info("Forward Pass to Teacher Net")
-            teacher_logits, _ = teachernet.forward(audio_batch)
-            teacher_logits = torch.Tensor(teacher_logits)
+            # check if student logits have blown up
+            if not torch.isfinite(student_logits).all():
+                logging.error("Student Logits are Infinite")
+                logging.error(student_logits)
 
-            logging.info("Compute Loss")
+            logging.info("Train | Compute Loss")
             # compute loss
-            error = loss(student_logits, teacher_logits)
-            logging.info(f"Error {error}")
+            error = loss(student_softlabels, teacher_logits)
+            # determine weights for the sample
+            sample_weights = torch.Tensor(dataset.weights)[train_batch["label"]]
+            # multiply by weights
+            error = error.sum(dim=1) * sample_weights
+            # sum over classes
+            error = error.sum() / sample_weights.sum()
+            logging.info(f"Train | Error {error}")
 
-            logging.info("Backward Pass")
+            logging.info("Train | Backward Pass")
             # perform backward pass
             error.backward()
 
-            logging.info("Optimizer Step")
+            logging.info("Train | Optimizer Step")
             optimizer.step()
+
+        with torch.no_grad():
+            for val_batch in val_loader:
+                spec_batch = val_batch["spectrogram"]
+                teacher_logits = val_batch["logits"]
+
+                logging.info("Test | Forward Pass to Student Net")
+                student_logits, _ = studentnet.forward(spec_batch)
+                student_softlabels = log_softmax(student_logits)
+
+                # compute loss
+                logging.info("Test | Compute Loss")
+                error = loss(student_softlabels, teacher_softlabels)
+                logging.info(f"Test | Error {error}")

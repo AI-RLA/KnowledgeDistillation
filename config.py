@@ -45,3 +45,9 @@ teacher_embeddings_path = "/home/huhameed/datasets/birddata/teacher_embeddings.n
 # determine number of workers from the slurm arg
 import os
 n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
+
+# trian test val split fractions
+train, test, val = 0.7, 0.15, 0.15
+
+# random seed
+random_seed = 19
