@@ -2,12 +2,18 @@
 #### Knowledge Distillation of BirdNet
 
 from dataloader import BirdCallDataset
-from torch.utils.data import DataLoader, random_split
+
+import torch
+from torch.utils.data import DataLoader, random_split, DistributedSampler
 import torch.nn as nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+import torch.distributed as dist
+
+from student import StudentModel
+
 import logging
 import config
-from student import StudentModel
-import torch
+import os
 
 # set up logging
 logging.basicConfig(
@@ -18,16 +24,13 @@ logging.basicConfig(
 logging.info("Start | Knowledge Distillation of BirdNet")
 
 if __name__ == "__main__":
-    # perform data augmentation
+    dist.init_process_group(backend="gloo")
+    rank = dist.get_rank()
 
     # instantiate student net
     logging.info("Creating Student Net")
-    studentnet = StudentModel(
-        input_dim=24064,
-        hidden_dim=256,
-        embedding_dim=1024,
-        n_classes=config.n_classes,
-    )
+    studentnet = StudentModel(input_dim=24064, hidden_dim=256, embedding_dim=1024, n_classes=config.n_classes)
+    studentnet = DDP(studentnet, find_unused_parameters=True)
 
     logging.info("Creating Dataset Instance")
     dataset = BirdCallDataset()
@@ -36,9 +39,12 @@ if __name__ == "__main__":
     dataset_generator = torch.Generator().manual_seed(config.random_seed)
     train, test, val = random_split(dataset, [config.train, config.test, config.val], generator=dataset_generator)
 
-    train_loader = DataLoader(train, batch_size=config.batch_size, shuffle=True, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
+    train_sampler = DistributedSampler(train, shuffle=True)
+    val_sampler = DistributedSampler(val, shuffle=False)
+
+    train_loader = DataLoader(train, batch_size=config.batch_size, sampler=train_sampler, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
+    val_loader = DataLoader(val, batch_size=config.batch_size, sampler=val_sampler, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
     test_loader = DataLoader(test, batch_size=config.batch_size, shuffle=False, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
-    val_loader = DataLoader(val, batch_size=config.batch_size, shuffle=False, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
 
     logging.info("Creating Loss Function")
     # instantiate ce loss
@@ -53,6 +59,7 @@ if __name__ == "__main__":
     logging.info("Starting Training")
     for epoch in range(config.n_epochs):
         logging.info(f"Epoch Number {epoch}")
+        train_sampler.set_epoch(epoch)
 
         for train_batch in train_loader:
             logging.info("Train | Setting Gradients to Zero")
@@ -115,5 +122,12 @@ if __name__ == "__main__":
                 sum_val_error += error.sum().item()
                 sum_weights += sample_weights.sum().item()
 
+            total_tensors = torch.tensor([sum_val_error, sum_weights])
+            dist.all_reduce(total_tensors, op=dist.ReduceOp.SUM)
+            sum_val_error, sum_weights = total_tensors.tolist()
+
             val_error = sum_val_error / sum_weights
-            logging.info(f"Average Val Error: {val_error}")
+            if rank == 0:
+                logging.info(f"Average Val Error: {val_error}")
+
+    dist.destroy_process_group()
