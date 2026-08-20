@@ -92,16 +92,28 @@ if __name__ == "__main__":
             optimizer.step()
 
         with torch.no_grad():
+            sum_val_error = 0.0
+            sum_weights = 0.0
+
             for val_batch in val_loader:
                 spec_batch = val_batch["spectrogram"]
                 teacher_logits = val_batch["logits"]
                 teacher_softlabels = teacher_logits / teacher_logits.sum(dim=-1, keepdim=True)
 
-                logging.info("Test | Forward Pass to Student Net")
+                logging.info("Val | Forward Pass to Student Net")
                 student_logits, _ = studentnet.forward(spec_batch)
                 student_softlabels = log_softmax(student_logits)
 
                 # compute loss
-                logging.info("Test | Compute Loss")
+                logging.info("Val | Compute Loss")
                 error = loss(student_softlabels, teacher_softlabels)
-                logging.info(f"Test | Error {error}")
+                # determine weights for the sample
+                sample_weights = torch.Tensor(dataset.weights)[val_batch["label"]]
+                # multiply by weights
+                error = error.sum(dim=1) * sample_weights
+                # sum error and weights
+                sum_val_error += error.sum().item()
+                sum_weights += sample_weights.sum().item()
+
+            val_error = sum_val_error / sum_weights
+            logging.info(f"Average Val Error: {val_error}")
