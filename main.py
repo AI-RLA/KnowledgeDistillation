@@ -61,6 +61,8 @@ if __name__ == "__main__":
             logging.info("Train | Extracting Audio, Spectrogram, Label and Teacher Logits")
             spec_batch = train_batch["spectrogram"]
             teacher_logits = train_batch["logits"]
+            # normalize the logits and make then sum to one
+            teacher_softlabels = teacher_logits / teacher_logits.sum(dim=-1, keepdim=True)
 
             logging.info("Train | Forward Pass to Student Net")
             student_logits, _ = studentnet.forward(spec_batch)
@@ -73,7 +75,7 @@ if __name__ == "__main__":
 
             logging.info("Train | Compute Loss")
             # compute loss
-            error = loss(student_softlabels, teacher_logits)
+            error = loss(student_softlabels, teacher_softlabels)
             # determine weights for the sample
             sample_weights = torch.Tensor(dataset.weights)[train_batch["label"]]
             # multiply by weights
@@ -93,6 +95,7 @@ if __name__ == "__main__":
             for val_batch in val_loader:
                 spec_batch = val_batch["spectrogram"]
                 teacher_logits = val_batch["logits"]
+                teacher_softlabels = teacher_logits / teacher_logits.sum(dim=-1, keepdim=True)
 
                 logging.info("Test | Forward Pass to Student Net")
                 student_logits, _ = studentnet.forward(spec_batch)
