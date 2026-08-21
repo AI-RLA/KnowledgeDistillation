@@ -34,16 +34,15 @@ embedding_dim = 1280
 # birdnet weights path
 birdnet_weights = "/home/huhameed/birdnet/BirdNet_v2.4/audio-model.tflite"
 
-learning_rate = 1e-5
+learning_rate = 1e-1
 batch_size = 32
-n_epochs = 10
+n_epochs = 500
 
 # path to numpy matrices with logits
 teacher_logits_path = "/home/huhameed/datasets/birddata/teacher_logits.npy"
 teacher_embeddings_path = "/home/huhameed/datasets/birddata/teacher_embeddings.npy"
 
 # determine number of workers from the slurm arg
-import os
 n_workers = 4
 
 # trian test val split fractions
@@ -51,3 +50,6 @@ train, test, val = 0.8, 0.1, 0.1
 
 # random seed
 random_seed = 19
+
+# file for the model saved
+model_file_name = "best_model.pt"

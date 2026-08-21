@@ -101,6 +101,7 @@ if __name__ == "__main__":
         with torch.no_grad():
             sum_val_error = 0.0
             sum_weights = 0.0
+            best_val_error = float("inf")
 
             for val_batch in val_loader:
                 spec_batch = val_batch["spectrogram"]
@@ -129,5 +130,14 @@ if __name__ == "__main__":
             val_error = sum_val_error / sum_weights
             if rank == 0:
                 logging.info(f"Average Val Error: {val_error}")
+
+            # save best model to disk
+            dist.barrier() # all ranks lock till save finishes
+            if val_error < best_val_error:
+                if rank == 0:
+                    best_val_error = val_error
+                    logging.info(f"Saving Model to Disk")
+                    torch.save(studentnet.module.state_dict(), config.model_file_name)
+            dist.barrier() # all ranks released
 
     dist.destroy_process_group()
