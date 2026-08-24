@@ -13,7 +13,6 @@ from student import StudentModel
 
 import logging
 import config
-import os
 
 # set up logging
 logging.basicConfig(
@@ -29,7 +28,7 @@ if __name__ == "__main__":
 
     # instantiate student net
     logging.info("Creating Student Net")
-    studentnet = StudentModel(input_dim=24064, hidden_dim=256, embedding_dim=1024, n_classes=config.n_classes)
+    studentnet = StudentModel(embedding_dim=1024, n_classes=config.n_classes)
     studentnet = DDP(studentnet, find_unused_parameters=True)
 
     logging.info("Creating Dataset Instance")
@@ -56,10 +55,16 @@ if __name__ == "__main__":
     logging.info("Creating Optimizer Object")
     optimizer = torch.optim.Adam(studentnet.parameters(), lr=config.learning_rate)
 
+    # best validation ever found
+    best_val_error = float("inf")
+
     logging.info("Starting Training")
     for epoch in range(config.n_epochs):
         logging.info(f"Epoch Number {epoch}")
         train_sampler.set_epoch(epoch)
+
+        sum_train_error = 0.0
+        sum_weights = 0.0
 
         for train_batch in train_loader:
             logging.info("Train | Setting Gradients to Zero")
@@ -87,7 +92,10 @@ if __name__ == "__main__":
             sample_weights = torch.Tensor(dataset.weights)[train_batch["label"]]
             # multiply by weights
             error = error.sum(dim=1) * sample_weights
-            # sum over classes
+            # sum error and weights for batch computation
+            sum_train_error += error.sum().item()
+            sum_weights += sample_weights.sum().item()
+            # sum over classes and divide by weights (after the sum has been added for epochwise compute)
             error = error.sum() / sample_weights.sum()
             logging.info(f"Train | Error {error}")
 
@@ -97,6 +105,14 @@ if __name__ == "__main__":
 
             logging.info("Train | Optimizer Step")
             optimizer.step()
+
+        total_tensors = torch.tensor([sum_train_error, sum_weights])
+        dist.all_reduce(total_tensors, op=dist.ReduceOp.SUM)
+        sum_train_error, sum_weights = total_tensors.tolist()
+
+        train_error = sum_train_error / sum_weights
+        if rank == 0:
+            logging.info(f"Train | Epoch: {epoch} Average Train Error: {train_error}")
 
         with torch.no_grad():
             sum_val_error = 0.0
@@ -129,15 +145,18 @@ if __name__ == "__main__":
 
             val_error = sum_val_error / sum_weights
             if rank == 0:
-                logging.info(f"Average Val Error: {val_error}")
+                logging.info(f"Val | Epoch: {epoch} Average Val Error: {val_error}")
 
             # save best model to disk
-            dist.barrier() # all ranks lock till save finishes
-            if val_error < best_val_error:
-                if rank == 0:
-                    best_val_error = val_error
-                    logging.info(f"Saving Model to Disk")
-                    torch.save(studentnet.module.state_dict(), config.model_file_name)
-            dist.barrier() # all ranks released
+            if val_error < 0.8:
+                dist.barrier() # all ranks lock till save finishes
+                if val_error * 0.9 < best_val_error:
+                    if rank == 0:
+                        best_val_error = val_error
+                        logging.info(f"Saving Model to Disk")
+                        torch.save(studentnet.module.state_dict(), config.model_file_name)
+                dist.barrier() # all ranks released
 
     dist.destroy_process_group()
+
+logging.info("Training Over")
