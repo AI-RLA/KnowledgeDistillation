@@ -8,6 +8,7 @@ from torch.utils.data import DataLoader, random_split, DistributedSampler
 import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.distributed as dist
+from torch.utils.tensorboard import SummaryWriter
 
 from student import StudentModel
 
@@ -25,6 +26,9 @@ logging.info("Start | Knowledge Distillation of BirdNet")
 if __name__ == "__main__":
     dist.init_process_group(backend="gloo")
     rank = dist.get_rank()
+
+    logging.info("Creating Tensorboard Writer")
+    writer = SummaryWriter(log_dir=config.log_dir)
 
     # instantiate student net
     logging.info("Creating Student Net")
@@ -113,11 +117,17 @@ if __name__ == "__main__":
         train_error = sum_train_error / sum_weights
         if rank == 0:
             logging.info(f"Train | Epoch: {epoch} Average Train Error: {train_error}")
+            writer.add_scalar("loss/train", train_error, epoch)
 
         with torch.no_grad():
             sum_val_error = 0.0
             sum_weights = 0.0
             best_val_error = float("inf")
+
+            # accuracy metric placeholder
+            tp = torch.zeros(config.n_classes)
+            fp = torch.zeros(config.n_classes)
+            fn = torch.zeros(config.n_classes)
 
             for val_batch in val_loader:
                 spec_batch = val_batch["spectrogram"]
@@ -127,6 +137,16 @@ if __name__ == "__main__":
                 logging.info("Val | Forward Pass to Student Net")
                 student_logits, _ = studentnet.forward(spec_batch)
                 student_softlabels = log_softmax(student_logits)
+
+                logging.info("Val | Computing Accuracy Metrics")
+                preds = student_logits.argmax(dim=1)
+                true = val_batch["label"]
+
+                # accuracy metric computation
+                for c in range(config.n_classes):
+                    tp[c] += ((preds == c) & (true == c)).sum()
+                    fp[c] += ((preds == c) & (true == c)).sum()
+                    fn[c] += ((preds != c) & (true == c)).sum()
 
                 # compute loss
                 logging.info("Val | Compute Loss")
@@ -139,13 +159,29 @@ if __name__ == "__main__":
                 sum_val_error += error.sum().item()
                 sum_weights += sample_weights.sum().item()
 
+            logging.info("Val | Accumulating Error Tensors")
             total_tensors = torch.tensor([sum_val_error, sum_weights])
             dist.all_reduce(total_tensors, op=dist.ReduceOp.SUM)
             sum_val_error, sum_weights = total_tensors.tolist()
 
+            logging.info("Val | Accumulating Error Tensors")
+            # add a small number to avoid 0/0
+            precision = tp / (tp + fp + 1e-12)
+            recall = tp / (tp + fn + 1e-12)
+            f1 = 2 * precision * recall / (precision + recall + 1e-12)
+            macro_f1 = f1.mean().item()
+
             val_error = sum_val_error / sum_weights
             if rank == 0:
                 logging.info(f"Val | Epoch: {epoch} Average Val Error: {val_error}")
+                writer.add_scalar("loss/val", val_error, epoch)
+
+                writer.add_scalar("F1/macro", macro_f1, epoch)
+
+                for c in range(config.n_classes):
+                    writer.add_scalar(f"F1/class_{c}", f1[c].item(), epoch)
+                    writer.add_scalar(f"Precision/class_{c}", precision[c].item(), epoch)
+                    writer.add_scalar(f"Recall/class_{c}", recall[c].item(), epoch)
 
             # save best model to disk
             if val_error < 0.8:
@@ -156,6 +192,9 @@ if __name__ == "__main__":
                         logging.info(f"Saving Model to Disk")
                         torch.save(studentnet.module.state_dict(), config.model_file_name)
                 dist.barrier() # all ranks released
+
+            if rank == 0:
+                writer.close()
 
     dist.destroy_process_group()
 

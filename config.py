@@ -53,3 +53,6 @@ random_seed = 19
 
 # file for the model saved
 model_file_name = "best_model.pt"
+
+# log dir for tensorboard logs
+log_dir = "training_logs"
