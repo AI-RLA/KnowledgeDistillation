@@ -57,10 +57,16 @@ if __name__ == "__main__":
     log_softmax = nn.LogSoftmax(dim=-1)
 
     logging.info("Creating Optimizer Object")
-    optimizer = torch.optim.Adam(studentnet.parameters(), lr=config.learning_rate)
+    optimizer = torch.optim.AdamW(studentnet.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
+
+    logging.info("Creating LR Scheduler")
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=10)
 
     # best validation ever found
     best_val_error = float("inf")
+
+    # global step counter across batch and epoch (used for gradient logging)
+    global_step = 0
 
     logging.info("Starting Training")
     for epoch in range(config.n_epochs):
@@ -107,6 +113,12 @@ if __name__ == "__main__":
             # perform backward pass
             error.backward()
 
+            # use the clipping function to only extract the gradient norm (not clip it) and log on tensorboard
+            grad_norm = torch.nn.utils.clip_grad_norm_(studentnet.parameters(), max_norm=float("inf"))
+            if rank == 0:
+                writer.add_scalar("GradNorm/train", grad_norm, global_step)
+            global_step += 1
+
             logging.info("Train | Optimizer Step")
             optimizer.step()
 
@@ -117,12 +129,11 @@ if __name__ == "__main__":
         train_error = sum_train_error / sum_weights
         if rank == 0:
             logging.info(f"Train | Epoch: {epoch} Average Train Error: {train_error}")
-            writer.add_scalar("loss/train", train_error, epoch)
+            writer.add_scalar("Loss/train", train_error, epoch)
 
         with torch.no_grad():
             sum_val_error = 0.0
             sum_weights = 0.0
-            best_val_error = float("inf")
 
             # accuracy metric placeholder
             tp = torch.zeros(config.n_classes)
@@ -172,9 +183,12 @@ if __name__ == "__main__":
             macro_f1 = f1.mean().item()
 
             val_error = sum_val_error / sum_weights
+            scheduler.step(val_error)
+
             if rank == 0:
                 logging.info(f"Val | Epoch: {epoch} Average Val Error: {val_error}")
-                writer.add_scalar("loss/val", val_error, epoch)
+                writer.add_scalar("Loss/val", val_error, epoch)
+                writer.add_scalar("LR", optimizer.param_groups[0]["lr"], epoch)
 
                 writer.add_scalar("F1/macro", macro_f1, epoch)
 

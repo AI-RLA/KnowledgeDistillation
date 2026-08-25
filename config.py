@@ -56,3 +56,5 @@ model_file_name = "best_model.pt"
 
 # log dir for tensorboard logs
 log_dir = "training_logs"
+
+weight_decay = 1e-4
