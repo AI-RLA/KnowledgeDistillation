@@ -1,3 +1,5 @@
+import os
+
 # bird species relevant to us
 mapping = {
     "Kiebitz" : "Vanellus vanellus_Northern Lapwing", # 6365
@@ -34,7 +36,7 @@ embedding_dim = 1280
 # birdnet weights path
 birdnet_weights = "/home/huhameed/birdnet/BirdNet_v2.4/audio-model.tflite"
 
-learning_rate = 1e-1
+learning_rate = 1e-3
 batch_size = 32
 n_epochs = 500
 
@@ -55,6 +57,6 @@ random_seed = 19
 model_file_name = "best_model.pt"
 
 # log dir for tensorboard logs
-log_dir = "training_logs"
+log_dir = os.path.join("training_logs", os.environ.get("SLURM_JOB_ID", "local"))
 
 weight_decay = 1e-4
