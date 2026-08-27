@@ -60,3 +60,5 @@ model_file_name = "best_model.pt"
 log_dir = os.path.join("training_logs", os.environ.get("SLURM_JOB_ID", "local"))
 
 weight_decay = 1e-4
+
+embedding_loss_weight = 1

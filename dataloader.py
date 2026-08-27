@@ -16,6 +16,7 @@ class BirdCallDataset(Dataset):
             audio_filepaths,
             labels,
             teacher_logits,
+            teacher_embeddings,
             weights
         ) = self._index_files()
 
@@ -23,6 +24,7 @@ class BirdCallDataset(Dataset):
         self.audio = audio_filepaths
         self.labels = labels
         self.teacher_logits = teacher_logits
+        self.teacher_embeddings = teacher_embeddings
         self.weights = weights
 
     def _index_files(self):
@@ -55,6 +57,10 @@ class BirdCallDataset(Dataset):
         teacher_logits = np.load(config.teacher_logits_path)
         logging.info(f"Shape of Logits Matrix: {teacher_logits.shape}")
 
+        logging.info("Read Teacher Embeddings from Disk")
+        teacher_embeddings = np.load(config.teacher_embeddings_path).squeeze(1)
+        logging.info(f"Shape of Logits Matrix: {teacher_embeddings.shape}")
+
         if (len(spectrogram_filepaths) == len(audio_filepaths) == teacher_logits.shape[0]):
             logging.info("Number of data samples of spectrograms, audio files and logits are consistent")
         else:
@@ -63,6 +69,7 @@ class BirdCallDataset(Dataset):
 
         # filter out datasamples where the teacher logits are NaN
         valid_mask = ~np.isnan(teacher_logits).any(axis=1)
+        valid_mask = valid_mask & ~np.isnan(teacher_embeddings).any(axis=1)
         logging.error(f"Found {(~valid_mask).sum()} data sample(s) with nan logits")
 
         # convert to numpy array and filter out the invalid indices
@@ -70,12 +77,14 @@ class BirdCallDataset(Dataset):
         audio_filepaths = np.array(audio_filepaths, dtype=object)[valid_mask]
         labels = np.array(labels)[valid_mask]
         teacher_logits = teacher_logits[valid_mask]
+        teacher_embeddings = teacher_embeddings[valid_mask]
 
         return (
             spectrogram_filepaths,
             audio_filepaths,
             labels,
             teacher_logits,
+            teacher_embeddings,
             weights,
         )
 
@@ -102,6 +111,10 @@ class BirdCallDataset(Dataset):
         logits = self.teacher_logits[idx]
         logits = tensor(logits)
 
+        # read teacher embeddings
+        embeddings = self.teacher_embeddings[idx]
+        embeddings = tensor(embeddings)
+
         # read label
         label = self.labels[idx]
         label = tensor(label, dtype=long)
@@ -110,7 +123,8 @@ class BirdCallDataset(Dataset):
             "audio": (audio, sr),
             "spectrogram": spectrogram,
             "label": label,
-            "logits": logits
+            "logits": logits,
+            "embeddings" : embeddings
         }
 
     @staticmethod
@@ -121,10 +135,12 @@ class BirdCallDataset(Dataset):
         spectrogram = stack([item["spectrogram"] for item in batch])
         label = stack([item["label"] for item in batch])
         logits = stack([item["logits"] for item in batch])
+        embeddings = stack([item["embeddings"] for item in batch])
 
         return {
             "audio": audio,
             "spectrogram": spectrogram,
             "label": label,
-            "logits": logits
+            "logits": logits,
+            "embeddings": embeddings,
         }

@@ -32,7 +32,7 @@ if __name__ == "__main__":
 
     # instantiate student net
     logging.info("Creating Student Net")
-    studentnet = StudentModel(embedding_dim=1024, n_classes=config.n_classes)
+    studentnet = StudentModel(embedding_dim=1280, n_classes=config.n_classes)
     studentnet = DDP(studentnet, find_unused_parameters=True)
 
     logging.info("Creating Dataset Instance")
@@ -49,9 +49,13 @@ if __name__ == "__main__":
     val_loader = DataLoader(val, batch_size=config.batch_size, sampler=val_sampler, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
     test_loader = DataLoader(test, batch_size=config.batch_size, shuffle=False, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
 
-    logging.info("Creating Loss Function")
-    # instantiate ce loss
-    loss = nn.KLDivLoss(reduction="none")
+    logging.info("Creating KD Loss Function")
+    # instantiate kd loss
+    kl_loss = nn.KLDivLoss(reduction="none")
+
+    logging.info("Creating Cosine Loss Function")
+    # instantiate cosine loss for embeddings
+    cosine_loss = nn.CosineSimilarity()
 
     # log softmax function for soft labels for teacher
     log_softmax = nn.LogSoftmax(dim=-1)
@@ -85,9 +89,10 @@ if __name__ == "__main__":
             teacher_logits = train_batch["logits"]
             # normalize the logits and make then sum to one
             teacher_softlabels = teacher_logits / teacher_logits.sum(dim=-1, keepdim=True)
+            teacher_embeddings = train_batch["embeddings"]
 
             logging.info("Train | Forward Pass to Student Net")
-            student_logits, _ = studentnet.forward(spec_batch)
+            student_logits, student_embeddings = studentnet.forward(spec_batch)
             student_softlabels = log_softmax(student_logits)
 
             # check if student logits have blown up
@@ -95,23 +100,33 @@ if __name__ == "__main__":
                 logging.error("Student Logits are Infinite")
                 logging.error(student_logits)
 
-            logging.info("Train | Compute Loss")
+            logging.info("Train | Compute KD Loss")
             # compute loss
-            error = loss(student_softlabels, teacher_softlabels)
+            kl_error = kl_loss(student_softlabels, teacher_softlabels)
             # determine weights for the sample
             sample_weights = torch.Tensor(dataset.weights)[train_batch["label"]]
             # multiply by weights
-            error = error.sum(dim=1) * sample_weights
+            kl_error = kl_error.sum(dim=1) * sample_weights
             # sum error and weights for batch computation
-            sum_train_error += error.sum().item()
+            sum_train_error += kl_error.sum().item()
             sum_weights += sample_weights.sum().item()
             # sum over classes and divide by weights (after the sum has been added for epochwise compute)
-            error = error.sum() / sample_weights.sum()
-            logging.info(f"Train | Error {error}")
+            kl_error = kl_error.sum() / sample_weights.sum()
+            logging.info(f"Train | KD Logit Error {kl_error}")
+
+            logging.info("Train | Compute Cosine Loss")
+            cosine_error = 1 - cosine_loss(student_embeddings, teacher_embeddings)
+            cosine_error = cosine_error * sample_weights
+            cosine_error = cosine_error.sum() / sample_weights.sum()
+            logging.info(f"Train | Embeddings Cosine Error {cosine_error}")
+
+            logging.info("Train | Compute Total Loss")
+            total_error = kl_error + config.embedding_loss_weight * cosine_error
+            logging.info(f"Train | Total Error {total_error}")
 
             logging.info("Train | Backward Pass")
             # perform backward pass
-            error.backward()
+            total_error.backward()
 
             # use the clipping function to only extract the gradient norm (not clip it) and log on tensorboard
             grad_norm = torch.nn.utils.clip_grad_norm_(studentnet.parameters(), max_norm=float("inf"))
@@ -129,7 +144,7 @@ if __name__ == "__main__":
         train_error = sum_train_error / sum_weights
         if rank == 0:
             logging.info(f"Train | Epoch: {epoch} Average Train Error: {train_error}")
-            writer.add_scalar("Loss/train", train_error, epoch)
+            writer.add_scalar("Loss/train", total_error, epoch)
 
         with torch.no_grad():
             sum_val_error = 0.0
@@ -143,10 +158,11 @@ if __name__ == "__main__":
             for val_batch in val_loader:
                 spec_batch = val_batch["spectrogram"]
                 teacher_logits = val_batch["logits"]
+                teacher_embeddings = val_batch["embeddings"]
                 teacher_softlabels = teacher_logits / teacher_logits.sum(dim=-1, keepdim=True)
 
                 logging.info("Val | Forward Pass to Student Net")
-                student_logits, _ = studentnet.forward(spec_batch)
+                student_logits, student_embeddings = studentnet.forward(spec_batch)
                 student_softlabels = log_softmax(student_logits)
 
                 logging.info("Val | Computing Accuracy Metrics")
@@ -156,19 +172,29 @@ if __name__ == "__main__":
                 # accuracy metric computation
                 for c in range(config.n_classes):
                     tp[c] += ((preds == c) & (true == c)).sum()
-                    fp[c] += ((preds == c) & (true == c)).sum()
+                    fp[c] += ((preds == c) & (true != c)).sum()
                     fn[c] += ((preds != c) & (true == c)).sum()
 
                 # compute loss
-                logging.info("Val | Compute Loss")
-                error = loss(student_softlabels, teacher_softlabels)
+                logging.info("Val | Compute KD Loss")
+                kl_error = kl_loss(student_softlabels, teacher_softlabels)
                 # determine weights for the sample
                 sample_weights = torch.Tensor(dataset.weights)[val_batch["label"]]
                 # multiply by weights
-                error = error.sum(dim=1) * sample_weights
-                # sum error and weights
-                sum_val_error += error.sum().item()
+                kl_error = kl_error.sum(dim=1) * sample_weights
+                # sum weights
                 sum_weights += sample_weights.sum().item()
+
+                logging.info("Val | Compute Cosine Loss")
+                cosine_error = 1 - cosine_loss(student_embeddings, teacher_embeddings)
+                cosine_error = cosine_error * sample_weights
+
+                logging.info("Val | Compute Total Loss")
+                total_error = kl_error + config.embedding_loss_weight * cosine_error
+                logging.info(f"Val | Total Error {total_error}")
+
+                # sum raw kl and cosine scores
+                sum_val_error += kl_error.sum().item() + config.embedding_loss_weight * cosine_error.sum().item()
 
             logging.info("Val | Accumulating Error Tensors")
             total_tensors = torch.tensor([sum_val_error, sum_weights])
