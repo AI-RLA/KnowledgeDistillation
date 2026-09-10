@@ -5,4 +5,5 @@
 *.log
 *.out
 *.pt
+*.onnx
 training_logs/*

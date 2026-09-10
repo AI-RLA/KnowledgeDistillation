@@ -9,8 +9,11 @@ import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.distributed as dist
 from torch.utils.tensorboard import SummaryWriter
+from torchaudio import transforms as T
 
 from student import StudentModel
+
+import matplotlib.pyplot as plt
 
 import logging
 import config
@@ -64,7 +67,11 @@ if __name__ == "__main__":
     optimizer = torch.optim.AdamW(studentnet.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
 
     logging.info("Creating LR Scheduler")
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=10)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=100, T_mult=1, eta_min=1e-5)
+
+    logging.info("Creating Freq and Time Mask")
+    freq_mask = T.FrequencyMasking(freq_mask_param=8)
+    time_mask = T.TimeMasking(time_mask_param=40)
 
     # best validation ever found
     best_val_error = float("inf")
@@ -81,11 +88,16 @@ if __name__ == "__main__":
         sum_weights = 0.0
 
         for train_batch in train_loader:
+            world_size = dist.get_world_size()
+            if rank == 0:
+                logging.info(f"batch_size={config.batch_size} | world_size={world_size} | effective_global_batch={config.batch_size * world_size}")
+
             logging.info("Train | Setting Gradients to Zero")
             optimizer.zero_grad()
 
             logging.info("Train | Extracting Audio, Spectrogram, Label and Teacher Logits")
             spec_batch = train_batch["spectrogram"]
+            spec_batch = freq_mask(time_mask(spec_batch))
             teacher_logits = train_batch["logits"]
             # normalize the logits and make then sum to one
             teacher_softlabels = teacher_logits / teacher_logits.sum(dim=-1, keepdim=True)
@@ -144,7 +156,10 @@ if __name__ == "__main__":
         train_error = sum_train_error / sum_weights
         if rank == 0:
             logging.info(f"Train | Epoch: {epoch} Average Train Error: {train_error}")
-            writer.add_scalar("Loss/train", total_error, epoch)
+            writer.add_scalar("Loss/train", train_error, epoch)
+
+        # switching model to eval mode
+        studentnet.eval()
 
         with torch.no_grad():
             sum_val_error = 0.0
@@ -154,6 +169,7 @@ if __name__ == "__main__":
             tp = torch.zeros(config.n_classes)
             fp = torch.zeros(config.n_classes)
             fn = torch.zeros(config.n_classes)
+            confusion = torch.zeros(config.n_classes, config.n_classes, dtype=torch.long)
 
             for val_batch in val_loader:
                 spec_batch = val_batch["spectrogram"]
@@ -168,6 +184,10 @@ if __name__ == "__main__":
                 logging.info("Val | Computing Accuracy Metrics")
                 preds = student_logits.argmax(dim=1)
                 true = val_batch["label"]
+
+                # determine confusion matrix
+                indices = true * config.n_classes + preds
+                confusion += torch.bincount(indices, minlength=config.n_classes ** 2).reshape(config.n_classes, config.n_classes)
 
                 # accuracy metric computation
                 for c in range(config.n_classes):
@@ -201,7 +221,22 @@ if __name__ == "__main__":
             dist.all_reduce(total_tensors, op=dist.ReduceOp.SUM)
             sum_val_error, sum_weights = total_tensors.tolist()
 
+            # plot confusion matrix
+            dist.all_reduce(confusion, op=dist.ReduceOp.SUM)
+            fig, ax = plt.subplots(figsize=(6, 6))
+            im = ax.imshow(confusion.numpy(), cmap="Blues")
+            ax.set_xlabel("Predicted")
+            ax.set_ylabel("True")
+            ax.set_xticks(range(config.n_classes))
+            ax.set_yticks(range(config.n_classes))
+            fig.colorbar(im)
+            writer.add_figure("ConfusionMatrix", fig, epoch)
+            plt.close(fig)
+
             logging.info("Val | Accumulating Error Tensors")
+            dist.all_reduce(tp, op=dist.ReduceOp.SUM)
+            dist.all_reduce(fp, op=dist.ReduceOp.SUM)
+            dist.all_reduce(fn, op=dist.ReduceOp.SUM)
             # add a small number to avoid 0/0
             precision = tp / (tp + fp + 1e-12)
             recall = tp / (tp + fn + 1e-12)
@@ -209,7 +244,7 @@ if __name__ == "__main__":
             macro_f1 = f1.mean().item()
 
             val_error = sum_val_error / sum_weights
-            scheduler.step(val_error)
+            scheduler.step()
 
             if rank == 0:
                 logging.info(f"Val | Epoch: {epoch} Average Val Error: {val_error}")
@@ -224,7 +259,7 @@ if __name__ == "__main__":
                     writer.add_scalar(f"Recall/class_{c}", recall[c].item(), epoch)
 
             # save best model to disk
-            if val_error < 0.8:
+            if val_error < 1.:
                 dist.barrier() # all ranks lock till save finishes
                 if val_error * 0.9 < best_val_error:
                     if rank == 0:

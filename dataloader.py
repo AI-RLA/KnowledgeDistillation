@@ -48,7 +48,7 @@ class BirdCallDataset(Dataset):
             labels = labels + [idx] * len([audio for audio in audio_folder.iterdir()])
 
         # determine weights from class sizes
-        weights = 1 / np.bincount(labels)
+        weights = 1 / np.sqrt( np.bincount(labels) )
         
         logging.info(f"Found {len(spectrogram_filepaths)} spectrograms in total")
         logging.info(f"Found {len(audio_filepaths)} audio files in total")

@@ -37,7 +37,7 @@ embedding_dim = 1280
 birdnet_weights = "/home/huhameed/birdnet/BirdNet_v2.4/audio-model.tflite"
 
 learning_rate = 1e-3
-batch_size = 32
+batch_size = 2
 n_epochs = 500
 
 # path to numpy matrices with logits
@@ -54,7 +54,8 @@ train, test, val = 0.8, 0.1, 0.1
 random_seed = 19
 
 # file for the model saved
-model_file_name = "best_model.pt"
+model_file_name = os.environ.get("SLURM_JOB_ID", "local") + ".pt"
+onnx_model_file_name = os.environ.get("SLURM_JOB_ID", "local") + ".onnx"
 
 # log dir for tensorboard logs
 log_dir = os.path.join("training_logs", os.environ.get("SLURM_JOB_ID", "local"))
