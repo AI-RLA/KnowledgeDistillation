@@ -60,6 +60,10 @@ if __name__ == "__main__":
     # instantiate cosine loss for embeddings
     cosine_loss = nn.CosineSimilarity()
 
+    logging.info("Creating Cross Entropy Loss Function")
+    # instantiate cross entropy loss
+    cross_entropy_loss = nn.CrossEntropyLoss(reduction="none")
+
     # log softmax function for soft labels for teacher
     log_softmax = nn.LogSoftmax(dim=-1)
 
@@ -70,8 +74,8 @@ if __name__ == "__main__":
     scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=100, T_mult=1, eta_min=1e-5)
 
     logging.info("Creating Freq and Time Mask")
-    freq_mask = T.FrequencyMasking(freq_mask_param=8)
-    time_mask = T.TimeMasking(time_mask_param=40)
+    freq_mask = T.FrequencyMasking(freq_mask_param=16)
+    time_mask = T.TimeMasking(time_mask_param=60)
 
     # best validation ever found
     best_val_error = float("inf")
@@ -132,8 +136,14 @@ if __name__ == "__main__":
             cosine_error = cosine_error.sum() / sample_weights.sum()
             logging.info(f"Train | Embeddings Cosine Error {cosine_error}")
 
+            logging.info("Train | Compute Cross Entropy Loss")
+            ce_loss = cross_entropy_loss(student_logits, train_batch["label"])
+            ce_loss = ce_loss * sample_weights
+            ce_loss = ce_loss.sum() / sample_weights.sum()
+            logging.info(f"Train | Cross Entropy Loss {ce_loss}")
+
             logging.info("Train | Compute Total Loss")
-            total_error = kl_error + config.embedding_loss_weight * cosine_error
+            total_error = config.kl_loss_weight * kl_error + config.embedding_loss_weight * cosine_error + config.ce_loss_weight * ce_loss
             logging.info(f"Train | Total Error {total_error}")
 
             logging.info("Train | Backward Pass")
@@ -270,6 +280,61 @@ if __name__ == "__main__":
 
             if rank == 0:
                 writer.close()
+
+    logging.info("Training Over")
+
+    logging.info("Testing Model")
+    with torch.no_grad():
+        # accuracy metrics placeholder
+        tp = torch.zeros(config.n_classes)
+        fp = torch.zeros(config.n_classes)
+        fn = torch.zeros(config.n_classes)
+        confusion = torch.zeros(config.n_classes, config.n_classes, dtype=torch.long)
+
+        for test_batch in test_loader:
+            spec_batch = test_batch["spectrogram"]
+
+            logging.info("Test | Forward Pass to Student Net")
+            student_logits, _ = studentnet.forward(spec_batch)
+
+            logging.info("Test | Computing Accuracy Metrics")
+            preds = student_logits.argmax(dim=1)
+            true = test_batch["label"]
+
+            # determine confusion matrix
+            indices = true * config.n_classes + preds
+            confusion += torch.bincount(indices, minlength=config.n_classes ** 2).reshape(config.n_classes, config.n_classes)
+
+            # accuracy metric computation
+            for c in range(config.n_classes):
+                tp[c] += ((preds == c) & (true == c)).sum()
+                fp[c] += ((preds == c) & (true != c)).sum()
+                fn[c] += ((preds != c) & (true == c)).sum()
+
+        # plot confusion matrix
+        dist.all_reduce(confusion, op=dist.ReduceOp.SUM)
+        fig, ax = plt.subplots(figsize=(6, 6))
+        im = ax.imshow(confusion.numpy(), cmap="Blues")
+        ax.set_xlabel("Predicted")
+        ax.set_ylabel("True")
+        ax.set_xticks(range(config.n_classes))
+        ax.set_yticks(range(config.n_classes))
+        fig.colorbar(im)
+        writer.add_figure("Test/ConfusionMatrix", fig, epoch)
+        plt.close(fig)
+
+        logging.info("Test | Accumulating Error Tensors")
+        # add a small number to avoid 0/0
+        precision = tp / (tp + fp + 1e-12)
+        recall = tp / (tp + fn + 1e-12)
+        f1 = 2 * precision * recall / (precision + recall + 1e-12)
+        macro_f1 = f1.mean().item()
+
+        if rank == 0:
+            for c in range(config.n_classes):
+                writer.add_scalar(f"Test/F1/class_{c}", f1[c].item(), epoch)
+                writer.add_scalar(f"Test/Precision/class_{c}", precision[c].item(), epoch)
+                writer.add_scalar(f"Test/Recall/class_{c}", recall[c].item(), epoch)
 
     dist.destroy_process_group()
 

@@ -15,8 +15,9 @@ mapping = {
 
 n_classes = len(mapping)
 
-spectrogram_parent_dir = "/home/huhameed/datasets/birddata/spectrograms/"
+spectrogram_parent_dir = "/home/huhameed/datasets/birddata/Spectrograms/"
 audio_parent_dir = "/home/huhameed/datasets/birddata/"
+test_set_dir = "/home/huhameed/datasets/birddata/test_set/"
 
 # serial number of the bird name in the logits array
 logit_indices = [
@@ -54,14 +55,19 @@ train, test, val = 0.8, 0.1, 0.1
 random_seed = 19
 
 # file for the model saved
-model_file_name = os.environ.get("SLURM_JOB_ID", "local") + ".pt"
-onnx_model_file_name = os.environ.get("SLURM_JOB_ID", "local") + ".onnx"
+model_file_name = "trained_models/" + os.environ.get("SLURM_JOB_ID", "local") + ".pt"
+onnx_model_file_name = "trained_models/" + os.environ.get("SLURM_JOB_ID", "local") + ".onnx"
 
 # log dir for tensorboard logs
 log_dir = os.path.join("training_logs", os.environ.get("SLURM_JOB_ID", "local"))
 
-weight_decay = 1e-4
+weight_decay = 1e-3
 
-embedding_loss_weight = 1
+embedding_loss_weight = 0.33
+kl_loss_weight = 0.34
+ce_loss_weight = 0.33
 
 dropout = 0.3
+
+# sampling rate
+sr = 32000
