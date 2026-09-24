@@ -51,9 +51,17 @@ class TeacherModel:
         return logits, embeddings
 
 if __name__ == "__main__":
-    from dataloader import BirdCallDataset
     from torch.utils.data import DataLoader
     import numpy as np
+    from pathlib import Path
+    from multiprocessing import set_start_method
+    from librosa import load
+
+    def load_audio(audio_path):
+        audio, sr = load(audio_path, sr=config.sr, mono=True)
+        audio = audio[sr * 3 : sr * 6]
+
+        return (audio, sr)
     
     # set up logging
     logging.basicConfig(
@@ -61,22 +69,35 @@ if __name__ == "__main__":
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
+    batch_size = 256
+
     logging.info("Start | Compute Logits and Embeddings of BirdNet")
+
+    set_start_method('fork')
 
     # intantiate teacher net
     logging.info("Creating Teacher Model Instance")
     teachernet = TeacherModel()
 
     logging.info("Creating Dataset Instance")
-    dataset = BirdCallDataset()
+    audio_filepaths = []
+
+    # traverse all the birdnames
+    for idx, bird in enumerate(config.mapping.keys()):
+        logging.info("Processing Bird: " + bird)
+        audio_folder = Path(config.audio_parent_dir + bird + "/audio/")
+        audio_filepaths = audio_filepaths + [audio for audio in audio_folder.iterdir()]
+
+    audio_filepaths = np.array(audio_filepaths, dtype=object)
+
     loader = DataLoader(
-        dataset,
-        batch_size=config.batch_size,
+        audio_filepaths,
+        batch_size=batch_size,
         shuffle=False,
         num_workers=config.n_workers,
-        collate_fn=BirdCallDataset.collate_fn,
+        collate_fn=lambda batch: {"audio": [load_audio(path) for path in batch]}
     )
-    dataset_len = len(dataset)
+    dataset_len = len(audio_filepaths)
     logging.info(f"Size of Dataset {dataset_len}")
 
     # create holder numpy array
@@ -89,16 +110,16 @@ if __name__ == "__main__":
         logging.info("Forward Pass to Teacher Net")
         logits, embeddings = teachernet.forward(audio_batch)
 
-        start_index = idx * config.batch_size
-        end_index = start_index + config.batch_size
+        start_index = idx * batch_size
+        end_index = start_index + batch_size
 
         logits_holder[ start_index : end_index ] = logits
         embeddings_holder[ start_index : end_index ] = embeddings
 
     logging.info("Saving Logits to Disk")
-    np.save("teacher_logits", logits_holder)
+    np.save(config.teacher_logits_path, logits_holder)
 
     logging.info("Saving Embeddings to Disk")
-    np.save("teacher_embeddings", embeddings_holder)
+    np.save(config.teacher_embeddings_path, embeddings_holder)
 
     logging.info("Finished")
