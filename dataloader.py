@@ -28,56 +28,69 @@ class BirdCallDataset(Dataset):
         self.weights = weights
 
     def _index_files(self):
+        # load teacher outputs once; keys say which recording each row belongs to
+        logging.info("Read Teacher Outputs from Disk")
+        teacher = np.load(config.teacher_outputs_path)
+        teacher_keys = teacher["keys"]
+        all_logits = teacher["logits"]
+        all_embeddings = teacher["embeddings"].squeeze(1)
+
+        if len(set(teacher_keys)) != len(teacher_keys):
+            raise Exception("Duplicate keys in teacher outputs")
+        row_of = {key: row for row, key in enumerate(teacher_keys)}
+
         spectrogram_filepaths = []
         audio_filepaths = []
         labels = []
+        rows = []
+        missing_teacher = 0
+        missing_spectrogram = 0
 
         # traverse all the birdnames
         for idx, bird in enumerate(config.mapping.keys()):
             logging.info("Processing Bird: " + bird)
-
-            # prepare path to folder containing all the audios
             spectrogram_folder = Path(config.spectrogram_parent_dir + bird)
             audio_folder = Path(config.audio_parent_dir + bird + "/audio/")
 
-            # prepare a list of audio files and append to complete list
-            spectrogram_filepaths = spectrogram_filepaths + [
-                audio for audio in spectrogram_folder.iterdir()
-            ]
-            audio_filepaths = audio_filepaths + [audio for audio in audio_folder.iterdir()]
-            labels = labels + [idx] * len([audio for audio in audio_folder.iterdir()])
+            for audio in sorted(audio_folder.iterdir()):
+                key = f"{bird}/{audio.stem}"
+                # spectrogram path is derived from the audio file, never listed separately
+                spectrogram = spectrogram_folder / (audio.stem + ".npy")
 
-        # determine weights from class sizes
-        weights = 1 / np.sqrt( np.bincount(labels) )
-        
-        logging.info(f"Found {len(spectrogram_filepaths)} spectrograms in total")
-        logging.info(f"Found {len(audio_filepaths)} audio files in total")
+                if key not in row_of:
+                    missing_teacher += 1
+                    continue
+                if not spectrogram.exists():
+                    missing_spectrogram += 1
+                    continue
 
-        logging.info("Read Teacher Logits from Disk")
-        teacher_logits = np.load(config.teacher_logits_path)
-        logging.info(f"Shape of Logits Matrix: {teacher_logits.shape}")
+                spectrogram_filepaths.append(spectrogram)
+                audio_filepaths.append(audio)
+                labels.append(idx)
+                rows.append(row_of[key])
 
-        logging.info("Read Teacher Embeddings from Disk")
-        teacher_embeddings = np.load(config.teacher_embeddings_path).squeeze(1)
-        logging.info(f"Shape of Logits Matrix: {teacher_embeddings.shape}")
+        logging.info(f"Matched {len(rows)} samples | no teacher output: {missing_teacher} | no spectrogram: {missing_spectrogram}")
 
-        if (len(spectrogram_filepaths) == len(audio_filepaths) == teacher_logits.shape[0]):
-            logging.info("Number of data samples of spectrograms, audio files and logits are consistent")
-        else:
-            logging.error("Number of data samples of spectrograms, audio files and logits are not consistent")
-            raise Exception("Number of data samples of spectrograms, audio files and logits are not consistent")
+        rows = np.array(rows)
+        teacher_logits = all_logits[rows]
+        teacher_embeddings = all_embeddings[rows]
 
-        # filter out datasamples where the teacher logits are NaN
-        valid_mask = ~np.isnan(teacher_logits).any(axis=1)
-        valid_mask = valid_mask & ~np.isnan(teacher_embeddings).any(axis=1)
-        logging.error(f"Found {(~valid_mask).sum()} data sample(s) with nan logits")
+        # drop broken teacher outputs: NaN rows, and huge-valued embeddings that are not NaN
+        valid_mask = np.isfinite(teacher_logits).all(axis=1)
+        valid_mask &= np.isfinite(teacher_embeddings).all(axis=1)
+        valid_mask &= np.abs(teacher_embeddings).max(axis=1) < 1e3
+        logging.info(f"Dropping {(~valid_mask).sum()} sample(s) with invalid teacher outputs")
 
-        # convert to numpy array and filter out the invalid indices
         spectrogram_filepaths = np.array(spectrogram_filepaths, dtype=object)[valid_mask]
         audio_filepaths = np.array(audio_filepaths, dtype=object)[valid_mask]
         labels = np.array(labels)[valid_mask]
         teacher_logits = teacher_logits[valid_mask]
         teacher_embeddings = teacher_embeddings[valid_mask]
+
+        # class weights from the samples actually used, rescaled so the mean per-sample weight is 1:
+        # the loss keeps its unweighted scale, and dividing by batch size keeps the weighting intact
+        weights = 1 / np.sqrt(np.bincount(labels, minlength=config.n_classes))
+        weights = weights / weights[labels].mean()
 
         return (
             spectrogram_filepaths,
@@ -100,8 +113,8 @@ class BirdCallDataset(Dataset):
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
 
-        # extract the first 3 seconds
-        audio = audio[: sr * 3].copy()
+        # extract the second 3 seconds
+        audio = audio[sr * 3 : sr * 6].copy()
 
         # read spectrogram
         spectrogram = np.load(self.spectrograms[idx])

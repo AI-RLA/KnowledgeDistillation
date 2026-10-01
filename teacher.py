@@ -27,8 +27,10 @@ class TeacherModel:
             custom_species_list=config.mapping.values(),
             top_k=None,
             default_confidence_threshold=None,
-            batch_size=config.batch_size,
-            n_workers=config.n_workers,
+            # batch_size=config.batch_size,
+            # n_workers=config.n_workers,
+            batch_size=64,
+            n_workers=1,
         )
 
         logits_df = predictions.to_dataframe()
@@ -81,20 +83,25 @@ if __name__ == "__main__":
 
     logging.info("Creating Dataset Instance")
     audio_filepaths = []
+    keys = []  # "bird/file_stem" per row, so rows can be matched by name instead of by position
 
     # traverse all the birdnames
     for idx, bird in enumerate(config.mapping.keys()):
         logging.info("Processing Bird: " + bird)
         audio_folder = Path(config.audio_parent_dir + bird + "/audio/")
-        audio_filepaths = audio_filepaths + [audio for audio in audio_folder.iterdir()]
+        # sorted: iterdir() order is not guaranteed and differs between directories
+        audio_files = sorted(audio_folder.iterdir())
+        audio_filepaths = audio_filepaths + audio_files
+        keys = keys + [f"{bird}/{audio.stem}" for audio in audio_files]
 
     audio_filepaths = np.array(audio_filepaths, dtype=object)
+    keys = np.array(keys)
 
     loader = DataLoader(
         audio_filepaths,
         batch_size=batch_size,
         shuffle=False,
-        num_workers=config.n_workers,
+        num_workers=12,
         collate_fn=lambda batch: {"audio": [load_audio(path) for path in batch]}
     )
     dataset_len = len(audio_filepaths)
@@ -116,10 +123,8 @@ if __name__ == "__main__":
         logits_holder[ start_index : end_index ] = logits
         embeddings_holder[ start_index : end_index ] = embeddings
 
-    logging.info("Saving Logits to Disk")
-    np.save(config.teacher_logits_path, logits_holder)
-
-    logging.info("Saving Embeddings to Disk")
-    np.save(config.teacher_embeddings_path, embeddings_holder)
+    # names, logits and embeddings in one file so they can never get out of sync
+    logging.info(f"Saving Keys, Logits and Embeddings")
+    np.savez(config.teacher_outputs_path, keys=keys, logits=logits_holder, embeddings=embeddings_holder)
 
     logging.info("Finished")

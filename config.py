@@ -42,14 +42,14 @@ batch_size = 2
 n_epochs = 500
 
 # path to numpy matrices with logits
-teacher_logits_path = "/home/huhameed/datasets/birddata/teacher_logits.npy"
-teacher_embeddings_path = "/home/huhameed/datasets/birddata/teacher_embeddings.npy"
+teacher_outputs_path = "/home/huhameed/datasets/birddata/teacher_outputs.npz"
 
 # determine number of workers from the slurm arg
 n_workers = 4
 
 # trian test val split fractions
-train, test, val = 0.8, 0.1, 0.1
+train, val, test = 0.8, 0.2, 0.
+assert (train + val + test == 1.)
 
 # random seed
 random_seed = 19
@@ -64,10 +64,11 @@ log_dir = os.path.join("training_logs", os.environ.get("SLURM_JOB_ID", "local"))
 weight_decay = 1e-3
 
 embedding_loss_weight = 0.33
-kl_loss_weight = 0.34
-ce_loss_weight = 0.33
+bce_loss_weight = 0.33
+ce_loss_weight = 0.34
+assert (embedding_loss_weight + bce_loss_weight + ce_loss_weight) == 1.0
 
-dropout = 0.3
+dropout = 0.2
 
 # sampling rate
 sr = 32000
