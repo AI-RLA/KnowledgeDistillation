@@ -52,9 +52,9 @@ if __name__ == "__main__":
     val_loader = DataLoader(val, batch_size=config.batch_size, sampler=val_sampler, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
     test_loader = DataLoader(test, batch_size=config.batch_size, shuffle=False, num_workers=config.n_workers, collate_fn=BirdCallDataset.collate_fn)
 
-    logging.info("Creating KD Loss Function")
+    logging.info("Creating Binary Cross Entropy Loss Function")
     # instantiate kd loss
-    kl_loss = nn.KLDivLoss(reduction="none")
+    bce_loss = nn.BCEWithLogitsLoss(reduction="none")
 
     logging.info("Creating Cosine Loss Function")
     # instantiate cosine loss for embeddings
@@ -64,18 +64,18 @@ if __name__ == "__main__":
     # instantiate cross entropy loss
     cross_entropy_loss = nn.CrossEntropyLoss(reduction="none")
 
-    # log softmax function for soft labels for teacher
+    # log softmax function for soft labels
     log_softmax = nn.LogSoftmax(dim=-1)
 
     logging.info("Creating Optimizer Object")
     optimizer = torch.optim.AdamW(studentnet.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
 
     logging.info("Creating LR Scheduler")
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=100, T_mult=1, eta_min=1e-5)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=150, T_mult=1, eta_min=1e-5)
 
     logging.info("Creating Freq and Time Mask")
-    freq_mask = T.FrequencyMasking(freq_mask_param=16)
-    time_mask = T.TimeMasking(time_mask_param=60)
+    freq_mask = T.FrequencyMasking(freq_mask_param=8)
+    time_mask = T.TimeMasking(time_mask_param=30)
 
     # best validation ever found
     best_val_error = float("inf")
@@ -89,9 +89,13 @@ if __name__ == "__main__":
         train_sampler.set_epoch(epoch)
 
         sum_train_error = 0.0
-        sum_weights = 0.0
+        n_samples = 0
 
+        ### TRAINING LOOP
         for train_batch in train_loader:
+            # switch to train mode
+            studentnet.train()
+
             world_size = dist.get_world_size()
             if rank == 0:
                 logging.info(f"batch_size={config.batch_size} | world_size={world_size} | effective_global_batch={config.batch_size * world_size}")
@@ -102,48 +106,42 @@ if __name__ == "__main__":
             logging.info("Train | Extracting Audio, Spectrogram, Label and Teacher Logits")
             spec_batch = train_batch["spectrogram"]
             spec_batch = freq_mask(time_mask(spec_batch))
+            spec_batch = freq_mask(time_mask(spec_batch))
             teacher_logits = train_batch["logits"]
             # normalize the logits and make then sum to one
-            teacher_softlabels = teacher_logits / teacher_logits.sum(dim=-1, keepdim=True)
             teacher_embeddings = train_batch["embeddings"]
 
             logging.info("Train | Forward Pass to Student Net")
             student_logits, student_embeddings = studentnet.forward(spec_batch)
-            student_softlabels = log_softmax(student_logits)
 
             # check if student logits have blown up
             if not torch.isfinite(student_logits).all():
                 logging.error("Student Logits are Infinite")
                 logging.error(student_logits)
 
-            logging.info("Train | Compute KD Loss")
-            # compute loss
-            kl_error = kl_loss(student_softlabels, teacher_softlabels)
-            # determine weights for the sample
+            # per-sample class weights (normalized in dataloader.py to mean 1 over the dataset)
             sample_weights = torch.Tensor(dataset.weights)[train_batch["label"]]
-            # multiply by weights
-            kl_error = kl_error.sum(dim=1) * sample_weights
-            # sum error and weights for batch computation
-            sum_train_error += kl_error.sum().item()
-            sum_weights += sample_weights.sum().item()
-            # sum over classes and divide by weights (after the sum has been added for epochwise compute)
-            kl_error = kl_error.sum() / sample_weights.sum()
-            logging.info(f"Train | KD Logit Error {kl_error}")
+            batch_len = len(train_batch["label"])
+
+            # raw weighted sums over the batch -- nothing divided yet
+            logging.info("Train | Compute KD Loss")
+            bce_raw = (bce_loss(student_logits, teacher_logits).sum(dim=1) * sample_weights).sum()
 
             logging.info("Train | Compute Cosine Loss")
-            cosine_error = 1 - cosine_loss(student_embeddings, teacher_embeddings)
-            cosine_error = cosine_error * sample_weights
-            cosine_error = cosine_error.sum() / sample_weights.sum()
-            logging.info(f"Train | Embeddings Cosine Error {cosine_error}")
+            cos_raw = ((1 - cosine_loss(student_embeddings, teacher_embeddings)) * sample_weights).sum()
 
             logging.info("Train | Compute Cross Entropy Loss")
-            ce_loss = cross_entropy_loss(student_logits, train_batch["label"])
-            ce_loss = ce_loss * sample_weights
-            ce_loss = ce_loss.sum() / sample_weights.sum()
-            logging.info(f"Train | Cross Entropy Loss {ce_loss}")
+            ce_raw = (cross_entropy_loss(student_logits, train_batch["label"]) * sample_weights).sum()
 
             logging.info("Train | Compute Total Loss")
-            total_error = config.kl_loss_weight * kl_error + config.embedding_loss_weight * cosine_error + config.ce_loss_weight * ce_loss
+            raw_total = config.bce_loss_weight * bce_raw + config.embedding_loss_weight * cos_raw + config.ce_loss_weight * ce_raw
+
+            # epoch accumulation uses the raw sum; divided once at the end of the epoch
+            sum_train_error += raw_total.item()
+            n_samples += batch_len
+
+            # the only per-batch division: a constant, so class weights are not cancelled out
+            total_error = raw_total / batch_len
             logging.info(f"Train | Total Error {total_error}")
 
             logging.info("Train | Backward Pass")
@@ -159,21 +157,22 @@ if __name__ == "__main__":
             logging.info("Train | Optimizer Step")
             optimizer.step()
 
-        total_tensors = torch.tensor([sum_train_error, sum_weights])
+        total_tensors = torch.tensor([sum_train_error, n_samples], dtype=torch.float64)
         dist.all_reduce(total_tensors, op=dist.ReduceOp.SUM)
-        sum_train_error, sum_weights = total_tensors.tolist()
+        sum_train_error, n_samples = total_tensors.tolist()
 
-        train_error = sum_train_error / sum_weights
+        train_error = sum_train_error / n_samples
         if rank == 0:
             logging.info(f"Train | Epoch: {epoch} Average Train Error: {train_error}")
             writer.add_scalar("Loss/train", train_error, epoch)
 
+        ### VALIDATION LOOP
         # switching model to eval mode
         studentnet.eval()
 
         with torch.no_grad():
             sum_val_error = 0.0
-            sum_weights = 0.0
+            n_samples = 0
 
             # accuracy metric placeholder
             tp = torch.zeros(config.n_classes)
@@ -205,31 +204,28 @@ if __name__ == "__main__":
                     fp[c] += ((preds == c) & (true != c)).sum()
                     fn[c] += ((preds != c) & (true == c)).sum()
 
-                # compute loss
-                logging.info("Val | Compute KD Loss")
-                kl_error = kl_loss(student_softlabels, teacher_softlabels)
-                # determine weights for the sample
+                # same raw weighted sums as the train loop, so train and val measure the same quantity
                 sample_weights = torch.Tensor(dataset.weights)[val_batch["label"]]
-                # multiply by weights
-                kl_error = kl_error.sum(dim=1) * sample_weights
-                # sum weights
-                sum_weights += sample_weights.sum().item()
+
+                logging.info("Val | Compute KD Loss")
+                bce_raw = (bce_loss(student_softlabels, teacher_softlabels).sum(dim=1) * sample_weights).sum()
 
                 logging.info("Val | Compute Cosine Loss")
-                cosine_error = 1 - cosine_loss(student_embeddings, teacher_embeddings)
-                cosine_error = cosine_error * sample_weights
+                cos_raw = ((1 - cosine_loss(student_embeddings, teacher_embeddings)) * sample_weights).sum()
+
+                logging.info("Val | Compute Cross Entropy Loss")
+                ce_raw = (cross_entropy_loss(student_logits, val_batch["label"]) * sample_weights).sum()
 
                 logging.info("Val | Compute Total Loss")
-                total_error = kl_error + config.embedding_loss_weight * cosine_error
-                logging.info(f"Val | Total Error {total_error}")
+                raw_total = config.bce_loss_weight * bce_raw + config.embedding_loss_weight * cos_raw + config.ce_loss_weight * ce_raw
 
-                # sum raw kl and cosine scores
-                sum_val_error += kl_error.sum().item() + config.embedding_loss_weight * cosine_error.sum().item()
+                sum_val_error += raw_total.item()
+                n_samples += len(val_batch["label"])
 
             logging.info("Val | Accumulating Error Tensors")
-            total_tensors = torch.tensor([sum_val_error, sum_weights])
+            total_tensors = torch.tensor([sum_val_error, n_samples], dtype=torch.float64)
             dist.all_reduce(total_tensors, op=dist.ReduceOp.SUM)
-            sum_val_error, sum_weights = total_tensors.tolist()
+            sum_val_error, n_samples = total_tensors.tolist()
 
             # plot confusion matrix
             dist.all_reduce(confusion, op=dist.ReduceOp.SUM)
@@ -253,7 +249,7 @@ if __name__ == "__main__":
             f1 = 2 * precision * recall / (precision + recall + 1e-12)
             macro_f1 = f1.mean().item()
 
-            val_error = sum_val_error / sum_weights
+            val_error = sum_val_error / n_samples
             scheduler.step()
 
             if rank == 0:
@@ -271,7 +267,7 @@ if __name__ == "__main__":
             # save best model to disk
             if val_error < 1.:
                 dist.barrier() # all ranks lock till save finishes
-                if val_error * 0.9 < best_val_error:
+                if val_error < best_val_error:
                     if rank == 0:
                         best_val_error = val_error
                         logging.info(f"Saving Model to Disk")
